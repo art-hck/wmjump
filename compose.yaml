@@ -1,0 +1,15 @@
+services:
+  android:
+    build:
+      context: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - gradle-cache:/root/.gradle
+      - android-cache:/root/.android
+    environment:
+      GRADLE_USER_HOME: /root/.gradle
+
+volumes:
+  gradle-cache:
+  android-cache:

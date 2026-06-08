@@ -1,0 +1,4 @@
+interface:
+  display_name: "WT9011DCL WMJump"
+  short_description: "Develop and validate the WMJump sensor pipeline"
+  default_prompt: "Use $wt9011dcl-wmjump to analyze or modify the WMJump BLE sensor and jump-detection pipeline."
