@@ -9,7 +9,7 @@ import java.util.Locale
 object CsvExporter {
     const val HEADER =
         "jump_time,height_cm,flight_time_ms,takeoff_peak_g,flight_core_ms," +
-            "minimum_acceleration_g,landing_acceleration_g"
+            "minimum_acceleration_g,landing_acceleration_g,reference_height_cm"
 
     private val datePattern = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     private val timeFormatter = datePattern.withZone(ZoneId.systemDefault())
@@ -35,6 +35,10 @@ object CsvExporter {
         append(String.format(Locale.US, "%.3f", jump.minimumAccelerationG))
         append(',')
         append(String.format(Locale.US, "%.3f", jump.landingAccelerationG))
+        append(',')
+        jump.referenceHeightCm?.let {
+            append(String.format(Locale.US, "%.1f", it))
+        }
     }
 
     fun parse(csv: String): List<DetectedJump> = csv.lineSequence()
@@ -55,6 +59,7 @@ object CsvExporter {
                     flightCoreMillis = columns[4].toLong(),
                     minimumAccelerationG = columns[5].toDouble(),
                     landingAccelerationG = columns[6].toDouble(),
+                    referenceHeightCm = columns.getOrNull(7)?.takeIf { it.isNotBlank() }?.toDouble(),
                 )
             }.getOrNull()
         }

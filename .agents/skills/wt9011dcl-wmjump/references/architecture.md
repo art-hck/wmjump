@@ -26,6 +26,7 @@ Do not introduce React Native, Expo, PWA, or a backend unless explicitly request
 | Raw diagnostic export | `app/src/main/java/dev/wmjump/jump/DiagnosticRecording.kt` |
 | BLE/session lifecycle owner | `app/src/main/java/dev/wmjump/SensorForegroundService.kt` |
 | Streaming session files | `app/src/main/java/dev/wmjump/SessionFileStores.kt` |
+| Completed training history | `TrainingHistoryStore` in `SessionFileStores.kt` |
 
 ## Data Flow
 
@@ -51,6 +52,9 @@ The BLE client emits samples through a `MutableSharedFlow` with extra capacity `
 - sensor name;
 - sensor BLE address;
 - requested output rate, default `200 Hz`.
+- developer mode visibility;
+- selected theme mode: system, dark, or light;
+- active training start time.
 
 On startup it attempts to reconnect to the remembered address. On every connection it reapplies the remembered output rate once.
 
@@ -61,7 +65,7 @@ On startup it attempts to reconnect to the remembered address. On every connecti
 - acceleration magnitude in `0.92..1.08 g`;
 - gyro magnitude below `25 deg/s`.
 
-Movement resets progress. Recording and single-jump mode require readiness. Jump boundaries currently use acceleration magnitude, so mounting orientation is not expected to determine detection, provided the sensor is firmly attached.
+Movement resets progress. Training recording requires readiness. Jump boundaries currently use acceleration magnitude, so mounting orientation is not expected to determine detection, provided the sensor is firmly attached.
 
 ## Background Behavior
 
@@ -92,6 +96,8 @@ elapsed_ms,recorded_at,activity,acc_x_g,acc_y_g,acc_z_g,acc_magnitude_g,gyro_x_d
 ```
 
 Diagnostic labels are `rest`, `walk`, `lateral`, and `jump`. Repeated starts continue accumulating until explicitly cleared. Diagnostic samples stream to the app's internal `sessions/diagnostic-current.csv` instead of accumulating in memory.
+
+Completed trainings with at least one detected jump are stored as individual CSV files under `files/training-history/`. The active training continues to use `sessions/jumps-current.csv` so it can recover after process restart. The first launch after the history feature was introduced migrates the previous current result into history when possible.
 
 ## Verification
 

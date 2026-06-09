@@ -10,6 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 class SessionFileStoresTest {
     @get:Rule
@@ -70,6 +71,69 @@ class SessionFileStoresTest {
         val csv = output.toString(Charsets.UTF_8.name())
         assertTrue(csv.startsWith("elapsed_ms,recorded_at,activity"))
         assertTrue(csv.contains(",rest,"))
+    }
+
+    @Test
+    fun trainingHistoryPersistsLoadsExportsAndDeletesSessions() {
+        val store = TrainingHistoryStore(File(temporaryFolder.root, "history"))
+        val jump = DetectedJump(
+            detectedAtMillis = 1_500,
+            flightTimeMillis = 400,
+            heightCm = 20.0,
+            takeoffPeakG = 2.4,
+            flightCoreMillis = 350,
+            minimumAccelerationG = 0.1,
+            landingAccelerationG = 3.2,
+        )
+
+        val session = store.save(startedAtMillis = 1_000, endedAtMillis = 2_000, jumps = listOf(jump))
+        val restored = store.load().single()
+        val output = ByteArrayOutputStream()
+
+        assertEquals("1000-2000", session?.id)
+        assertEquals(1_000, restored.durationMillis)
+        assertEquals(20.0, restored.bestHeightCm!!, 0.001)
+        assertTrue(store.writeTo(restored.id, output))
+        assertTrue(output.toString(Charsets.UTF_8.name()).contains(",400,2.400,350,0.100,3.200"))
+        assertTrue(store.delete(restored.id))
+        assertTrue(store.load().isEmpty())
+    }
+
+    @Test
+    fun trainingHistorySkipsEmptySessions() {
+        val store = TrainingHistoryStore(File(temporaryFolder.root, "history"))
+
+        val session = store.save(startedAtMillis = 1_000, endedAtMillis = 2_000, jumps = emptyList())
+
+        assertEquals(null, session)
+        assertTrue(store.load().isEmpty())
+    }
+
+    @Test
+    fun jumpStoreReplacesEditedResults() {
+        val file = temporaryFolder.newFile("jumps-edited.csv")
+        val store = JumpFileStore(file)
+        val original = DetectedJump(detectedAtMillis = 1_000, flightTimeMillis = 400, heightCm = 20.0)
+
+        store.append(original)
+        store.replaceAll(listOf(original.copy(referenceHeightCm = 22.5)))
+
+        val restored = store.load().single()
+        assertEquals(22.5, restored.referenceHeightCm!!, 0.001)
+    }
+
+    @Test
+    fun trainingHistoryUpdatesJumpsAndDeletesEmptySession() {
+        val store = TrainingHistoryStore(File(temporaryFolder.root, "editable-history"))
+        val jump = DetectedJump(detectedAtMillis = 1_500, flightTimeMillis = 400, heightCm = 20.0)
+        val session = store.save(1_000, 2_000, listOf(jump))!!
+
+        val updated = store.updateJumps(session.id, listOf(jump.copy(referenceHeightCm = 23.0)))
+
+        assertEquals(23.0, updated?.jumps?.single()?.referenceHeightCm!!, 0.001)
+        assertEquals(23.0, store.load().single().jumps.single().referenceHeightCm!!, 0.001)
+        assertEquals(null, store.updateJumps(session.id, emptyList()))
+        assertTrue(store.load().isEmpty())
     }
 
     private fun sample(timestampMillis: Long) = SensorSample(

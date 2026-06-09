@@ -22,6 +22,7 @@ data class DetectedJump(
     val detectedAtMillis: Long,
     val flightTimeMillis: Long,
     val heightCm: Double,
+    val referenceHeightCm: Double? = null,
     val takeoffPeakG: Double = 0.0,
     val flightCoreMillis: Long = 0,
     val minimumAccelerationG: Double = 0.0,

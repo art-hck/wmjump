@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import dev.wmjump.jump.ActivityLabel
 import dev.wmjump.jump.GravityEstimator
+import dev.wmjump.jump.DetectedJump
 import dev.wmjump.jump.JumpDetector
 import dev.wmjump.jump.JumpDetectorConfig
 import dev.wmjump.jump.JumpDetectorPhase
@@ -36,6 +37,22 @@ class SensorSessionController(
     private val sessionDirectory = File(appContext.filesDir, "sessions")
     private val diagnosticStore = DiagnosticFileStore(File(sessionDirectory, "diagnostic-current.csv"))
     private val jumpStore = JumpFileStore(File(sessionDirectory, "jumps-current.csv"))
+    private val historyStore = TrainingHistoryStore(File(appContext.filesDir, "training-history"))
+    private val restoredRecording = canRestoreActiveSession && preferences.getBoolean(KEY_RECORDING, false)
+    private val restoredDiagnosticRecording =
+        canRestoreActiveSession && preferences.getBoolean(KEY_DIAGNOSTIC_RECORDING, false)
+    private val restoredHistory = historyStore.load()
+    private val restoredJumps = jumpStore.load().sortedByDescending { it.detectedAtMillis }
+    private val initialHistory = if (!restoredRecording && restoredHistory.isEmpty() && restoredJumps.isNotEmpty()) {
+        historyStore.save(
+            startedAtMillis = restoredJumps.minOf { it.detectedAtMillis },
+            endedAtMillis = restoredJumps.maxOf { it.detectedAtMillis },
+            jumps = restoredJumps,
+        )
+        historyStore.load()
+    } else {
+        restoredHistory
+    }
 
     private var lastTelemetryUpdateNanos = 0L
     private var packetCount = 0L
@@ -51,11 +68,20 @@ class SensorSessionController(
 
     private val _uiState = MutableStateFlow(
         AppUiState(
-            recording = canRestoreActiveSession && preferences.getBoolean(KEY_RECORDING, false),
-            singleJumpArmed = canRestoreActiveSession && preferences.getBoolean(KEY_SINGLE_JUMP_ARMED, false),
-            jumps = jumpStore.load().sortedByDescending { it.detectedAtMillis },
+            recording = restoredRecording,
+            recordingStartedAtMillis = preferences.getLong(KEY_RECORDING_STARTED_AT, 0L).takeIf {
+                restoredRecording && it > 0L
+            },
+            jumps = restoredJumps.ifEmpty {
+                if (restoredRecording) emptyList() else initialHistory.firstOrNull()?.jumps.orEmpty()
+            },
+            trainingHistory = initialHistory,
+            developerModeEnabled = restoredDiagnosticRecording || preferences.getBoolean(KEY_DEVELOPER_MODE, false),
+            themeMode = preferences.getString(KEY_THEME_MODE, null)
+                ?.let { saved -> AppThemeMode.entries.firstOrNull { it.name == saved } }
+                ?: AppThemeMode.System,
             requestedOutputRateHz = preferences.getInt(KEY_OUTPUT_RATE_HZ, DEFAULT_OUTPUT_RATE_HZ),
-            diagnosticRecording = canRestoreActiveSession && preferences.getBoolean(KEY_DIAGNOSTIC_RECORDING, false),
+            diagnosticRecording = restoredDiagnosticRecording,
             diagnosticLabel = preferences.getString(KEY_DIAGNOSTIC_LABEL, null)
                 ?.let { saved -> ActivityLabel.entries.firstOrNull { it.csvValue == saved } }
                 ?: ActivityLabel.Rest,
@@ -175,20 +201,32 @@ class SensorSessionController(
 
     fun toggleRecording() {
         scope.launch {
-            if (!_uiState.value.recording && !_uiState.value.gravityCalibrated) return@launch
-            val starting = !_uiState.value.recording
+            val state = _uiState.value
+            if (!state.recording && !state.gravityCalibrated) return@launch
+            val now = System.currentTimeMillis()
             detector.reset()
-            if (starting) {
+            if (state.recording) {
+                val startedAt = state.recordingStartedAtMillis
+                    ?: state.jumps.minOfOrNull { it.detectedAtMillis }
+                    ?: now
+                val completed = historyStore.save(startedAt, now, state.jumps)
+                jumpStore.clear()
+                _uiState.update {
+                    it.copy(
+                        recording = false,
+                        recordingStartedAtMillis = null,
+                        trainingHistory = completed?.let { session ->
+                            listOf(session) + it.trainingHistory.filterNot { saved -> saved.id == session.id }
+                        } ?: it.trainingHistory,
+                    )
+                }
+            } else {
                 resetDetectorSessionTelemetry()
                 jumpStore.clear()
-            }
-            _uiState.update {
-                if (it.recording) {
-                    it.copy(recording = false)
-                } else {
+                _uiState.update {
                     it.copy(
                         recording = true,
-                        singleJumpArmed = false,
+                        recordingStartedAtMillis = now,
                         jumps = emptyList(),
                         peakVerticalAccelerationG = 0.0,
                         flightCandidateCount = 0,
@@ -200,33 +238,84 @@ class SensorSessionController(
         }
     }
 
-    fun armSingleJump() {
-        scope.launch {
-            if (!_uiState.value.singleJumpArmed && !_uiState.value.gravityCalibrated) return@launch
-            val arming = !_uiState.value.singleJumpArmed
-            detector.reset()
-            if (arming) resetDetectorSessionTelemetry()
-            _uiState.update {
-                it.copy(
-                    singleJumpArmed = !it.singleJumpArmed,
-                    recording = false,
-                    singleJump = if (it.singleJumpArmed) it.singleJump else null,
-                    peakVerticalAccelerationG = if (it.singleJumpArmed) it.peakVerticalAccelerationG else 0.0,
-                    flightCandidateCount = if (it.singleJumpArmed) it.flightCandidateCount else 0,
-                )
-            }
+    fun setDeveloperModeEnabled(enabled: Boolean) {
+        if (!enabled && _uiState.value.diagnosticRecording) {
+            diagnosticStore.closeSegment()
+            _uiState.update { it.copy(diagnosticRecording = false) }
             persistSessionState()
             syncForegroundState()
         }
+        preferences.edit().putBoolean(KEY_DEVELOPER_MODE, enabled).apply()
+        _uiState.update { it.copy(developerModeEnabled = enabled) }
     }
 
-    fun clearResults() {
+    fun setThemeMode(mode: AppThemeMode) {
+        preferences.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun deleteTrainingSession(id: String) {
         scope.launch {
-            detector.reset()
-            jumpStore.clear()
-            _uiState.update { it.copy(jumps = emptyList(), singleJump = null, singleJumpArmed = false) }
-            persistSessionState()
-            syncForegroundState()
+            if (!historyStore.delete(id)) return@launch
+            _uiState.update { state ->
+                state.copy(trainingHistory = state.trainingHistory.filterNot { it.id == id })
+            }
+        }
+    }
+
+    fun deleteCurrentJump(detectedAtMillis: Long) {
+        scope.launch {
+            val state = _uiState.value
+            if (state.recording) {
+                val updatedJumps = state.jumps.filterNot { it.detectedAtMillis == detectedAtMillis }
+                jumpStore.replaceAll(updatedJumps)
+                _uiState.update { it.copy(jumps = updatedJumps) }
+            } else {
+                updateSavedJumpFromCurrentScreen(detectedAtMillis) { null }
+            }
+        }
+    }
+
+    fun setCurrentJumpReference(detectedAtMillis: Long, referenceHeightCm: Double?) {
+        scope.launch {
+            val state = _uiState.value
+            if (state.recording) {
+                val updatedJumps = state.jumps.map { jump ->
+                    if (jump.detectedAtMillis == detectedAtMillis) {
+                        jump.copy(referenceHeightCm = referenceHeightCm)
+                    } else {
+                        jump
+                    }
+                }
+                jumpStore.replaceAll(updatedJumps)
+                _uiState.update { it.copy(jumps = updatedJumps) }
+            } else {
+                updateSavedJumpFromCurrentScreen(detectedAtMillis) { jump ->
+                    jump.copy(referenceHeightCm = referenceHeightCm)
+                }
+            }
+        }
+    }
+
+    fun deleteTrainingJump(sessionId: String, detectedAtMillis: Long) {
+        scope.launch {
+            updateTrainingJumps(sessionId) { jumps ->
+                jumps.filterNot { it.detectedAtMillis == detectedAtMillis }
+            }
+        }
+    }
+
+    fun setTrainingJumpReference(sessionId: String, detectedAtMillis: Long, referenceHeightCm: Double?) {
+        scope.launch {
+            updateTrainingJumps(sessionId) { jumps ->
+                jumps.map { jump ->
+                    if (jump.detectedAtMillis == detectedAtMillis) {
+                        jump.copy(referenceHeightCm = referenceHeightCm)
+                    } else {
+                        jump
+                    }
+                }
+            }
         }
     }
 
@@ -247,6 +336,12 @@ class SensorSessionController(
     }
 
     fun writeCsv(output: OutputStream) = jumpStore.writeTo(output, _uiState.value.jumps)
+
+    fun writeTrainingSessionCsv(id: String, output: OutputStream) {
+        if (!historyStore.writeTo(id, output)) {
+            output.writer().use { it.write("${dev.wmjump.jump.CsvExporter.HEADER}\n") }
+        }
+    }
 
     fun toggleDiagnosticRecording() {
         scope.launch {
@@ -289,7 +384,6 @@ class SensorSessionController(
             state.recording && state.diagnosticRecording -> "Тренировка и диагностическая запись"
             state.recording -> "Запись тренировки"
             state.diagnosticRecording -> "Диагностическая запись"
-            state.singleJumpArmed -> "Ожидание прыжка"
             else -> null
         }
     }
@@ -376,7 +470,7 @@ class SensorSessionController(
         recordDiagnosticSample(sample, state)
         val jump = detector.process(sample)
         val detectorTelemetry = detector.telemetry
-        if (state.recording || state.singleJumpArmed) {
+        if (state.recording) {
             peakVerticalAccelerationG = maxOf(peakVerticalAccelerationG, detectorTelemetry.verticalAccelerationG)
             if (
                 detectorTelemetry.phase == JumpDetectorPhase.Flight &&
@@ -389,18 +483,10 @@ class SensorSessionController(
         val now = SystemClock.elapsedRealtimeNanos()
         val shouldUpdateTelemetry = now - lastTelemetryUpdateNanos >= TELEMETRY_UPDATE_INTERVAL_NANOS
 
-        if (jump != null && (state.recording || state.singleJumpArmed)) {
-            if (state.recording) jumpStore.append(jump)
+        if (jump != null && state.recording) {
+            jumpStore.append(jump)
             _uiState.update {
-                if (it.recording) {
-                    it.copy(jumps = listOf(jump) + it.jumps)
-                } else {
-                    it.copy(singleJump = jump, singleJumpArmed = false)
-                }
-            }
-            if (state.singleJumpArmed) {
-                persistSessionState()
-                syncForegroundState()
+                it.copy(jumps = listOf(jump) + it.jumps)
             }
         }
 
@@ -462,13 +548,56 @@ class SensorSessionController(
         }
     }
 
+    private fun updateSavedJumpFromCurrentScreen(
+        detectedAtMillis: Long,
+        transform: (DetectedJump) -> DetectedJump?,
+    ) {
+        val session = _uiState.value.trainingHistory.firstOrNull { history ->
+            history.jumps.any { it.detectedAtMillis == detectedAtMillis }
+        } ?: return
+        updateTrainingJumps(session.id) { jumps ->
+            jumps.mapNotNull { jump ->
+                if (jump.detectedAtMillis == detectedAtMillis) transform(jump) else jump
+            }
+        }
+    }
+
+    private fun updateTrainingJumps(
+        sessionId: String,
+        transform: (List<DetectedJump>) -> List<DetectedJump>,
+    ) {
+        val state = _uiState.value
+        val session = state.trainingHistory.firstOrNull { it.id == sessionId } ?: return
+        val updatedJumps = transform(session.jumps)
+        val updatedSession = historyStore.updateJumps(sessionId, updatedJumps)
+        val currentShowsSession = !state.recording && state.jumps.any { currentJump ->
+            session.jumps.any { it.detectedAtMillis == currentJump.detectedAtMillis }
+        }
+        if (currentShowsSession) jumpStore.replaceAll(updatedJumps)
+        _uiState.update { current ->
+            val updatedHistory = if (updatedSession == null) {
+                current.trainingHistory.filterNot { it.id == sessionId }
+            } else {
+                current.trainingHistory.map { saved ->
+                    if (saved.id == sessionId) updatedSession else saved
+                }
+            }
+            current.copy(
+                jumps = if (currentShowsSession) updatedJumps else current.jumps,
+                trainingHistory = updatedHistory,
+            )
+        }
+    }
+
     private fun persistSessionState() {
         val state = _uiState.value
-        preferences.edit()
+        val editor = preferences.edit()
             .putBoolean(KEY_RECORDING, state.recording)
-            .putBoolean(KEY_SINGLE_JUMP_ARMED, state.singleJumpArmed)
             .putBoolean(KEY_DIAGNOSTIC_RECORDING, state.diagnosticRecording)
-            .apply()
+        state.recordingStartedAtMillis?.let {
+            editor.putLong(KEY_RECORDING_STARTED_AT, it)
+        } ?: editor.remove(KEY_RECORDING_STARTED_AT)
+        editor.apply()
     }
 
     private fun syncForegroundState() {
@@ -481,9 +610,11 @@ class SensorSessionController(
         private const val KEY_SENSOR_ADDRESS = "sensor_address"
         private const val KEY_OUTPUT_RATE_HZ = "output_rate_hz"
         private const val KEY_RECORDING = "recording"
-        private const val KEY_SINGLE_JUMP_ARMED = "single_jump_armed"
+        private const val KEY_RECORDING_STARTED_AT = "recording_started_at"
         private const val KEY_DIAGNOSTIC_RECORDING = "diagnostic_recording"
         private const val KEY_DIAGNOSTIC_LABEL = "diagnostic_label"
+        private const val KEY_DEVELOPER_MODE = "developer_mode"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val DEFAULT_OUTPUT_RATE_HZ = 200
         private const val TELEMETRY_UPDATE_INTERVAL_NANOS = 50_000_000L
         private const val RECONNECT_DELAY_MILLIS = 3_000L

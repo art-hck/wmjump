@@ -19,9 +19,11 @@ data class AppUiState(
     val maxPacketGapMillis: Double = 0.0,
     val reconnectionCount: Int = 0,
     val recording: Boolean = false,
-    val singleJumpArmed: Boolean = false,
+    val recordingStartedAtMillis: Long? = null,
     val jumps: List<DetectedJump> = emptyList(),
-    val singleJump: DetectedJump? = null,
+    val trainingHistory: List<TrainingSession> = emptyList(),
+    val developerModeEnabled: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.System,
     val detectorConfig: JumpDetectorConfig = JumpDetectorConfig(),
     val requestedOutputRateHz: Int? = null,
     val diagnosticRecording: Boolean = false,
@@ -39,3 +41,25 @@ data class AppUiState(
     val rememberedSensorAddress: String? = null,
     val sensorBattery: SensorBattery? = null,
 )
+
+enum class AppThemeMode {
+    System,
+    Dark,
+    Light,
+}
+
+data class TrainingSession(
+    val id: String,
+    val startedAtMillis: Long,
+    val endedAtMillis: Long,
+    val jumps: List<DetectedJump>,
+) {
+    val durationMillis: Long
+        get() = (endedAtMillis - startedAtMillis).coerceAtLeast(0)
+
+    val bestHeightCm: Double?
+        get() = jumps.maxOfOrNull { it.heightCm }
+
+    val averageHeightCm: Double?
+        get() = jumps.takeIf { it.isNotEmpty() }?.map { it.heightCm }?.average()
+}

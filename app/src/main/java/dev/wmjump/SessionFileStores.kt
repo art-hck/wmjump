@@ -12,6 +12,77 @@ import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.io.OutputStream
 
+class TrainingHistoryStore(
+    private val directory: File,
+) {
+    @Synchronized
+    fun save(startedAtMillis: Long, endedAtMillis: Long, jumps: List<DetectedJump>): TrainingSession? {
+        if (jumps.isEmpty()) return null
+        val session = TrainingSession(
+            id = "$startedAtMillis-$endedAtMillis",
+            startedAtMillis = startedAtMillis,
+            endedAtMillis = endedAtMillis,
+            jumps = jumps.sortedByDescending { it.detectedAtMillis },
+        )
+        directory.mkdirs()
+        fileFor(session.id).writeText(CsvExporter.create(session.jumps))
+        return session
+    }
+
+    @Synchronized
+    fun load(): List<TrainingSession> {
+        if (!directory.exists()) return emptyList()
+        return directory.listFiles()
+            .orEmpty()
+            .mapNotNull(::loadSession)
+            .sortedByDescending { it.startedAtMillis }
+    }
+
+    @Synchronized
+    fun delete(id: String): Boolean = fileForOrNull(id)?.delete() == true
+
+    @Synchronized
+    fun updateJumps(id: String, jumps: List<DetectedJump>): TrainingSession? {
+        val existing = fileForOrNull(id)?.takeIf(File::isFile)?.let(::loadSession) ?: return null
+        if (jumps.isEmpty()) {
+            delete(id)
+            return null
+        }
+        val updated = existing.copy(jumps = jumps.sortedByDescending { it.detectedAtMillis })
+        fileFor(id).writeText(CsvExporter.create(updated.jumps))
+        return updated
+    }
+
+    @Synchronized
+    fun writeTo(id: String, output: OutputStream): Boolean {
+        val file = fileForOrNull(id)?.takeIf(File::isFile) ?: return false
+        file.inputStream().use { it.copyTo(output) }
+        return true
+    }
+
+    private fun loadSession(file: File): TrainingSession? {
+        val match = FILE_PATTERN.matchEntire(file.name) ?: return null
+        val jumps = CsvExporter.parse(file.readText()).sortedByDescending { it.detectedAtMillis }
+        if (jumps.isEmpty()) return null
+        return TrainingSession(
+            id = match.groupValues[1],
+            startedAtMillis = match.groupValues[2].toLong(),
+            endedAtMillis = match.groupValues[3].toLong(),
+            jumps = jumps,
+        )
+    }
+
+    private fun fileFor(id: String): File = File(directory, "training-$id.csv")
+
+    private fun fileForOrNull(id: String): File? =
+        id.takeIf { ID_PATTERN.matches(it) }?.let(::fileFor)
+
+    companion object {
+        private val ID_PATTERN = Regex("""\d+-\d+""")
+        private val FILE_PATTERN = Regex("""training-((\d+)-(\d+))\.csv""")
+    }
+}
+
 class DiagnosticFileStore(
     private val file: File,
 ) {
@@ -152,6 +223,18 @@ class JumpFileStore(
         writer?.close()
         writer = null
         file.delete()
+    }
+
+    @Synchronized
+    fun replaceAll(jumps: List<DetectedJump>) {
+        writer?.close()
+        writer = null
+        if (jumps.isEmpty()) {
+            file.delete()
+        } else {
+            file.parentFile?.mkdirs()
+            file.writeText(CsvExporter.create(jumps))
+        }
     }
 
     fun writeTo(output: OutputStream, fallback: List<DetectedJump>) {

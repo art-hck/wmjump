@@ -54,10 +54,13 @@ class MainActivity : ComponentActivity() {
             WMJumpApp(
                 viewModel = viewModel,
                 onRequestBluetoothPermissions = { permissionsLauncher.launch(requiredPermissions()) },
-                onExportCsv = {
-                    pendingCsvWriter = viewModel::writeCsv
-                    val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
-                    csvLauncher.launch("wmjump-$timestamp.csv")
+                onExportTrainingCsv = { session ->
+                    pendingCsvWriter = { output -> viewModel.writeTrainingSessionCsv(session.id, output) }
+                    val timestamp = LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(session.startedAtMillis),
+                        java.time.ZoneId.systemDefault(),
+                    ).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+                    csvLauncher.launch("wmjump-training-$timestamp.csv")
                 },
                 onExportDiagnosticCsv = {
                     pendingCsvWriter = viewModel::writeDiagnosticCsv

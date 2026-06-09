@@ -75,9 +75,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleRecording() = controller?.toggleRecording() ?: Unit
 
-    fun armSingleJump() = controller?.armSingleJump() ?: Unit
+    fun setDeveloperModeEnabled(enabled: Boolean) = controller?.setDeveloperModeEnabled(enabled) ?: Unit
 
-    fun clearResults() = controller?.clearResults() ?: Unit
+    fun setThemeMode(mode: AppThemeMode) = controller?.setThemeMode(mode) ?: Unit
+
+    fun deleteTrainingSession(id: String) = controller?.deleteTrainingSession(id) ?: Unit
+
+    fun deleteCurrentJump(detectedAtMillis: Long) = controller?.deleteCurrentJump(detectedAtMillis) ?: Unit
+
+    fun setCurrentJumpReference(detectedAtMillis: Long, referenceHeightCm: Double?) =
+        controller?.setCurrentJumpReference(detectedAtMillis, referenceHeightCm) ?: Unit
+
+    fun deleteTrainingJump(sessionId: String, detectedAtMillis: Long) =
+        controller?.deleteTrainingJump(sessionId, detectedAtMillis) ?: Unit
+
+    fun setTrainingJumpReference(sessionId: String, detectedAtMillis: Long, referenceHeightCm: Double?) =
+        controller?.setTrainingJumpReference(sessionId, detectedAtMillis, referenceHeightCm) ?: Unit
 
     fun updateFlightThreshold(value: Double) = controller?.updateFlightThreshold(value) ?: Unit
 
@@ -89,6 +102,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun writeCsv(output: OutputStream) {
         controller?.writeCsv(output) ?: output.writer().use { it.write(CsvExporter.create(_uiState.value.jumps)) }
+    }
+
+    fun writeTrainingSessionCsv(id: String, output: OutputStream) {
+        controller?.writeTrainingSessionCsv(id, output)
+            ?: output.writer().use { it.write(CsvExporter.create(_uiState.value.trainingHistory.firstOrNull { session -> session.id == id }?.jumps.orEmpty())) }
     }
 
     fun toggleDiagnosticRecording() = controller?.toggleDiagnosticRecording() ?: Unit
